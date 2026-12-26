@@ -1,0 +1,33 @@
+# Dossiers de compilation CMake
+build/
+cmake-build-*/
+CMakeFiles/
+CMakeCache.txt
+cmake_install.cmake
+cmake_uninstall.cmake
+install_manifest.txt
+Makefile
+
+# Binaires et bibliothèques compilées
+*.so
+*.so.*
+*.o
+*.a
+
+# Fichiers générés par CMake
+soapytweak_gui.py
+
+# Cache Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Éditeurs et système
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store

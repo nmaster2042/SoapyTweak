@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+import os
+import re
+import time
+import socket
+import json
+import gi
+
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib
+
+VERSION = "@PROJECT_VERSION@"
+if VERSION.startswith("@"):
+    VERSION = "1.0.0"
+
+SOCK_PATH = "/tmp/soapytweak.sock"
+CONFIG_DIR = os.path.expanduser("~/.config/soapytweak")
+
+def send_cmd(cmd):
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(0.5)
+            s.connect(SOCK_PATH)
+            s.sendall((cmd + "\n").encode())
+            return s.recv(32768).decode().strip()
+    except Exception:
+        return None
+
+class SoapyTweakWindow(Gtk.Window):
+    def __init__(self):
+        super().__init__(title=f"SoapyTweak v{VERSION}")
+        self.set_default_size(520, 580)
+        self.set_border_width(0)
+        self.current_signature = None
+        self.current_profile_path = None
+        self.current_settings = []
+        self.saved_values = {}
+        self.suppress_events = False
+
+        # Main vertical layout
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.add(vbox)
+
+        # Header
+        self.header = Gtk.Label()
+        self.header.set_markup("<b>Waiting for an SDR device...</b>")
+        self.header.set_xalign(0)
+        self.header.set_margin_top(12)
+        self.header.set_margin_bottom(12)
+        self.header.set_margin_start(14)
+        self.header.set_margin_end(14)
+        vbox.pack_start(self.header, False, False, 0)
+
+        vbox.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
+
+        # Native scrollable container
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_overlay_scrolling(False)
+        vbox.pack_start(scrolled, True, True, 0)
+
+        self.settings_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.settings_box.set_margin_top(12)
+        self.settings_box.set_margin_bottom(12)
+        self.settings_box.set_margin_start(14)
+        self.settings_box.set_margin_end(22)
+        scrolled.add(self.settings_box)
+
+        # Footer: Description + Reset Defaults button
+        vbox.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
+        footer_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        footer_box.set_margin_top(8)
+        footer_box.set_margin_bottom(8)
+        footer_box.set_margin_start(14)
+        footer_box.set_margin_end(14)
+        vbox.pack_start(footer_box, False, False, 0)
+
+        self.status = Gtk.Label(label="Hover over a setting to view its description.")
+        self.status.set_xalign(0)
+        self.status.set_line_wrap(True)
+        self.status.get_style_context().add_class("dim-label")
+        footer_box.pack_start(self.status, True, True, 0)
+
+        self.reset_btn = Gtk.Button(label="Reset Defaults")
+        self.reset_btn.set_tooltip_text("Restore all SoapySDR driver default values and clear saved profile")
+        self.reset_btn.set_sensitive(False)
+        self.reset_btn.connect("clicked", self.on_reset_defaults)
+        footer_box.pack_end(self.reset_btn, False, False, 0)
+
+        self.show_all()
+        GLib.timeout_add(1000, self.poll_device)
+
+    def get_profile_path(self, driver, hardware, serial):
+        os.makedirs(CONFIG_DIR, exist_ok=True)
+        ident = f"{driver}_{serial}" if serial else f"{driver}_{hardware}"
+        safe_name = re.sub(r'[^a-zA-Z0-9_-]', '_', ident)
+        return os.path.join(CONFIG_DIR, f"{safe_name}.json")
+
+    def load_profile(self, path):
+        if os.path.exists(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    return json.load(f)
+            except Exception:
+                pass
+        return {}
+
+    def save_profile(self):
+        if not self.current_profile_path:
+            return
+        try:
+            with open(self.current_profile_path, "w", encoding="utf-8") as f:
+                json.dump(self.saved_values, f, indent=2)
+        except Exception:
+            pass
+
+    def apply_setting(self, key, val, save=True):
+        if self.suppress_events:
+            return
+        send_cmd(f"SET {key}={val}")
+        if save:
+            self.saved_values[key] = str(val)
+            self.save_profile()
+
+    def on_reset_defaults(self, _widget):
+        if not self.current_settings:
+            return
+        self.saved_values = {}
+        if self.current_profile_path and os.path.exists(self.current_profile_path):
+            try:
+                os.remove(self.current_profile_path)
+            except Exception:
+                pass
+
+        for item in self.current_settings:
+            def_val = item.get("default", "")
+            if str(item["val"]) != str(def_val):
+                item["val"] = def_val
+                send_cmd(f"SET {item['key']}={def_val}")
+                time.sleep(0.03)
+
+        self.render_settings(self.current_settings)
+        self.set_status("All driver default values restored.", False)
+
+    def poll_device(self):
+        raw = send_cmd("LIST")
+        if not raw:
+            if self.current_signature != "DISCONNECTED":
+                self.current_signature = "DISCONNECTED"
+                self.current_settings = []
+                self.reset_btn.set_sensitive(False)
+                self.header.set_markup("<b>Waiting for an active SDR...</b>")
+                self.clear_controls("Start the stream in your SDR application.")
+        else:
+            data = json.loads(raw)
+            if not data.get("active"):
+                if self.current_signature != "INACTIVE":
+                    self.current_signature = "INACTIVE"
+                    self.current_settings = []
+                    self.reset_btn.set_sensitive(False)
+                    self.header.set_markup("<b>No active SDR</b>")
+                    self.clear_controls("Start reception to load device settings.")
+            else:
+                serial = data.get("serial", "")
+                sig = f"{data['driver']}_{data['hardware']}_{serial}_{len(data['settings'])}"
+                if sig != self.current_signature:
+                    self.current_signature = sig
+                    self.current_profile_path = self.get_profile_path(data["driver"], data["hardware"], serial)
+                    self.saved_values = self.load_profile(self.current_profile_path)
+
+                    # Restore saved settings gently to hardware & update UI state
+                    restored_count = 0
+                    for item in data["settings"]:
+                        k = item["key"]
+                        if k in self.saved_values:
+                            saved_v = str(self.saved_values[k])
+                            if saved_v != str(item["val"]):
+                                send_cmd(f"SET {k}={saved_v}")
+                                item["val"] = saved_v
+                                restored_count += 1
+                                time.sleep(0.03)
+
+                    self.current_settings = data["settings"]
+                    self.reset_btn.set_sensitive(len(self.current_settings) > 0)
+
+                    sn_text = f"  —  S/N: {GLib.markup_escape_text(serial)}" if serial else ""
+                    hw = GLib.markup_escape_text(data["hardware"])
+                    drv = GLib.markup_escape_text(data["driver"])
+                    self.header.set_markup(f"<b>Device: {hw} ({drv}){sn_text}</b>")
+                    self.render_settings(self.current_settings)
+
+                    if restored_count > 0:
+                        self.set_status(f"Restored {restored_count} saved setting(s) from profile.", False)
+        return True
+
+    def clear_controls(self, message):
+        for child in self.settings_box.get_children():
+            self.settings_box.remove(child)
+        lbl = Gtk.Label(label=message)
+        lbl.get_style_context().add_class("dim-label")
+        lbl.set_margin_top(30)
+        self.settings_box.pack_start(lbl, False, False, 0)
+        self.settings_box.show_all()
+
+    def render_settings(self, settings):
+        self.suppress_events = True
+        for child in self.settings_box.get_children():
+            self.settings_box.remove(child)
+
+        if not settings:
+            self.clear_controls("This SDR exposes no custom settings.")
+            self.suppress_events = False
+            return
+
+        for item in settings:
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+
+            event_box = Gtk.EventBox()
+            lbl = Gtk.Label(label=item["name"])
+            lbl.set_xalign(0)
+            event_box.add(lbl)
+            row.pack_start(event_box, True, True, 0)
+
+            desc = item.get("desc", "")
+            if desc:
+                event_box.set_tooltip_text(desc)
+                event_box.connect("enter-notify-event", lambda w, e, d=desc: self.set_status(d, False))
+                event_box.connect("leave-notify-event", lambda w, e: self.set_status("Hover over a setting to view its description.", True))
+
+            key, val = item["key"], str(item["val"])
+
+            if item["type"] == 0:  # Boolean (Switch)
+                switch = Gtk.Switch()
+                switch.set_active(val.lower() in ["true", "1"])
+                switch.set_valign(Gtk.Align.CENTER)
+                switch.connect("state-set", lambda w, state, k=key: self.apply_setting(k, "true" if state else "false"))
+                row.pack_end(switch, False, False, 0)
+
+            elif item["options"]:  # Dropdown with readable optionNames
+                opts = item["options"]
+                names = item.get("optionNames", [])
+                combo = Gtk.ComboBoxText()
+                active_idx = 0
+                for i, opt in enumerate(opts):
+                    display = names[i] if i < len(names) and names[i] else opt
+                    combo.append(opt, display)
+                    if opt == val:
+                        active_idx = i
+                combo.set_active(active_idx)
+                combo.connect("changed", lambda w, k=key: self.apply_setting(k, w.get_active_id()))
+                row.pack_end(combo, False, False, 0)
+
+            else:  # Free text / numeric entry
+                box_entry = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                entry = Gtk.Entry()
+                entry.set_text(val)
+                entry.set_width_chars(14)
+                btn = Gtk.Button(label="Apply")
+                btn.connect("clicked", lambda w, k=key, e=entry: self.apply_setting(k, e.get_text()))
+                entry.connect("activate", lambda w, k=key, e=entry: self.apply_setting(k, e.get_text()))
+                box_entry.pack_start(entry, False, False, 0)
+                box_entry.pack_start(btn, False, False, 0)
+                row.pack_end(box_entry, False, False, 0)
+
+            self.settings_box.pack_start(row, False, False, 0)
+
+        self.settings_box.show_all()
+        self.suppress_events = False
+
+    def set_status(self, text, dim):
+        self.status.set_text(text)
+        ctx = self.status.get_style_context()
+        if dim:
+            ctx.add_class("dim-label")
+        else:
+            ctx.remove_class("dim-label")
+
+if __name__ == "__main__":
+    win = SoapyTweakWindow()
+    win.connect("destroy", Gtk.main_quit)
+    Gtk.main()
