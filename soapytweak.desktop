@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=SoapyTweak
+GenericName=SoapySDR Hardware Control Panel
+Comment=Tweak SoapySDR device settings and RX antennas in real time
+Exec=soapytweak
+Icon=soapytweak
+Terminal=false
+Categories=AudioVideo;HamRadio;
+StartupWMClass=soapytweak

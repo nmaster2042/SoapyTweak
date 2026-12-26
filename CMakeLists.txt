@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.10)
-project(SoapyTweak VERSION 1.1.0 LANGUAGES CXX)
+project(SoapyTweak VERSION 1.2.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 11)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -31,6 +31,16 @@ install(
     PROGRAMS "${CMAKE_CURRENT_BINARY_DIR}/soapytweak_gui.py"
     DESTINATION bin
     RENAME soapytweak
+)
+
+# Install desktop entry and icon for KDE/GNOME Wayland integration
+install(
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/soapytweak.desktop"
+    DESTINATION share/applications
+)
+install(
+    FILES "${CMAKE_CURRENT_SOURCE_DIR}/soapytweak.svg"
+    DESTINATION share/icons/hicolor/scalable/apps
 )
 
 # Inline uninstall target (no external .in file needed)
