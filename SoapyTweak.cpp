@@ -1,4 +1,5 @@
 #include "SoapyTweak.hpp"
+#include <SoapySDR/Constants.h>
 #include <pthread.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -16,6 +17,9 @@ static bool cache_valid = false;
 static std::string cached_driver;
 static std::string cached_hardware;
 static std::string cached_serial;
+static std::vector<std::string> cached_antennas;
+static std::string cached_antenna;
+static std::string default_antenna;
 static std::vector<CachedSetting> cached_settings;
 
 static std::string escape_json(const std::string &s) {
@@ -38,6 +42,20 @@ static void build_cache_locked() {
         SoapySDR::Kwargs hw_info = active_dev->getHardwareInfo();
         cached_serial = hw_info.count("serial") ? hw_info["serial"] : "";
 
+        // RX Antennas (channel 0)
+        cached_antennas.clear();
+        cached_antenna.clear();
+        default_antenna.clear();
+        try {
+            cached_antennas = active_dev->listAntennas(SOAPY_SDR_RX, 0);
+            if (!cached_antennas.empty()) {
+                cached_antenna = active_dev->getAntenna(SOAPY_SDR_RX, 0);
+                if (cached_antenna.empty()) cached_antenna = cached_antennas[0];
+                default_antenna = cached_antenna;
+            }
+        } catch (...) {}
+
+        // Custom Settings
         SoapySDR::ArgInfoList info = active_dev->getSettingInfo();
         cached_settings.clear();
 
@@ -76,7 +94,16 @@ static std::string get_settings_json() {
     + "\",\"driver\":\"" + escape_json(cached_driver)
     + "\",\"hardware\":\"" + escape_json(cached_hardware)
     + "\",\"serial\":\"" + escape_json(cached_serial)
-    + "\",\"settings\":[";
+    + "\",\"antenna\":\"" + escape_json(cached_antenna)
+    + "\",\"default_antenna\":\"" + escape_json(default_antenna)
+    + "\",\"antennas\":[";
+
+    for (size_t i = 0; i < cached_antennas.size(); i++) {
+        json += "\"" + escape_json(cached_antennas[i]) + "\"";
+        if (i + 1 < cached_antennas.size()) json += ",";
+    }
+
+    json += "],\"settings\":[";
 
     for (size_t i = 0; i < cached_settings.size(); i++) {
         const auto &cs = cached_settings[i];
@@ -131,6 +158,18 @@ static void *gui_server(void *) {
                 std::string res = get_settings_json();
                 ssize_t w = write(client_fd, res.c_str(), res.size());
                 (void)w;
+            } else if (std::strncmp(buf, "SET_ANTENNA ", 12) == 0) {
+                std::string ant(buf + 12);
+                std::lock_guard<std::recursive_mutex> lock(dev_mutex);
+                if (active_dev && !ant.empty()) {
+                    try {
+                        active_dev->setAntenna(SOAPY_SDR_RX, 0, ant);
+                        usleep(20000);
+                        cached_antenna = ant;
+                        ssize_t w = write(client_fd, "OK\n", 3);
+                        (void)w;
+                    } catch (...) {}
+                }
             } else if (std::strncmp(buf, "SET ", 4) == 0) {
                 char *kv = buf + 4;
                 char *eq = std::strchr(kv, '=');
@@ -250,6 +289,9 @@ std::vector<std::string> SoapyTweakDevice::listAntennas(const int dir, const siz
 void SoapyTweakDevice::setAntenna(const int dir, const size_t channel, const std::string &name) {
     std::lock_guard<std::recursive_mutex> lock(dev_mutex);
     _dev->setAntenna(dir, channel, name);
+    if (dir == SOAPY_SDR_RX && channel == 0 && active_dev == _dev) {
+        cached_antenna = name;
+    }
 }
 std::string SoapyTweakDevice::getAntenna(const int dir, const size_t channel) const { return _dev->getAntenna(dir, channel); }
 bool SoapyTweakDevice::hasDCOffsetMode(const int dir, const size_t channel) const { return _dev->hasDCOffsetMode(dir, channel); }

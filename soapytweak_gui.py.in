@@ -15,6 +15,7 @@ if VERSION.startswith("@"):
 
 SOCK_PATH = "/tmp/soapytweak.sock"
 CONFIG_DIR = os.path.expanduser("~/.config/soapytweak")
+ANTENNA_PROFILE_KEY = "__rx_antenna__"
 
 def send_cmd(cmd):
     try:
@@ -33,6 +34,9 @@ class SoapyTweakWindow(Gtk.Window):
         self.set_border_width(0)
         self.current_signature = None
         self.current_profile_path = None
+        self.current_antennas = []
+        self.current_antenna = ""
+        self.default_antenna = ""
         self.current_settings = []
         self.saved_values = {}
         self.suppress_events = False
@@ -114,6 +118,14 @@ class SoapyTweakWindow(Gtk.Window):
         except Exception:
             pass
 
+    def apply_antenna(self, ant):
+        if self.suppress_events or not ant:
+            return
+        send_cmd(f"SET_ANTENNA {ant}")
+        self.current_antenna = ant
+        self.saved_values[ANTENNA_PROFILE_KEY] = ant
+        self.save_profile()
+
     def apply_setting(self, key, val, save=True):
         if self.suppress_events:
             return
@@ -123,7 +135,7 @@ class SoapyTweakWindow(Gtk.Window):
             self.save_profile()
 
     def on_reset_defaults(self, _widget):
-        if not self.current_settings:
+        if not self.current_settings and len(self.current_antennas) <= 1:
             return
         self.saved_values = {}
         if self.current_profile_path and os.path.exists(self.current_profile_path):
@@ -132,6 +144,12 @@ class SoapyTweakWindow(Gtk.Window):
             except Exception:
                 pass
 
+        if len(self.current_antennas) > 1 and self.default_antenna:
+            if self.current_antenna != self.default_antenna:
+                self.current_antenna = self.default_antenna
+                send_cmd(f"SET_ANTENNA {self.default_antenna}")
+                time.sleep(0.03)
+
         for item in self.current_settings:
             def_val = item.get("default", "")
             if str(item["val"]) != str(def_val):
@@ -139,7 +157,7 @@ class SoapyTweakWindow(Gtk.Window):
                 send_cmd(f"SET {item['key']}={def_val}")
                 time.sleep(0.03)
 
-        self.render_settings(self.current_settings)
+        self.render_controls(self.current_antennas, self.current_antenna, self.current_settings)
         self.set_status("All driver default values restored.", False)
 
     def poll_device(self):
@@ -147,6 +165,7 @@ class SoapyTweakWindow(Gtk.Window):
         if not raw:
             if self.current_signature != "DISCONNECTED":
                 self.current_signature = "DISCONNECTED"
+                self.current_antennas = []
                 self.current_settings = []
                 self.reset_btn.set_sensitive(False)
                 self.header.set_markup("<b>Waiting for an active SDR...</b>")
@@ -156,20 +175,35 @@ class SoapyTweakWindow(Gtk.Window):
             if not data.get("active"):
                 if self.current_signature != "INACTIVE":
                     self.current_signature = "INACTIVE"
+                    self.current_antennas = []
                     self.current_settings = []
                     self.reset_btn.set_sensitive(False)
                     self.header.set_markup("<b>No active SDR</b>")
                     self.clear_controls("Start reception to load device settings.")
             else:
                 serial = data.get("serial", "")
-                sig = f"{data['driver']}_{data['hardware']}_{serial}_{len(data['settings'])}"
+                antennas = data.get("antennas", [])
+                sig = f"{data['driver']}_{data['hardware']}_{serial}_{len(antennas)}_{len(data['settings'])}"
                 if sig != self.current_signature:
                     self.current_signature = sig
                     self.current_profile_path = self.get_profile_path(data["driver"], data["hardware"], serial)
                     self.saved_values = self.load_profile(self.current_profile_path)
 
-                    # Restore saved settings gently to hardware & update UI state
                     restored_count = 0
+
+                    # Restore RX Antenna if applicable
+                    self.current_antennas = antennas
+                    self.current_antenna = data.get("antenna", "")
+                    self.default_antenna = data.get("default_antenna", self.current_antenna)
+                    if len(antennas) > 1 and ANTENNA_PROFILE_KEY in self.saved_values:
+                        saved_ant = self.saved_values[ANTENNA_PROFILE_KEY]
+                        if saved_ant in antennas and saved_ant != self.current_antenna:
+                            send_cmd(f"SET_ANTENNA {saved_ant}")
+                            self.current_antenna = saved_ant
+                            restored_count += 1
+                            time.sleep(0.03)
+
+                    # Restore saved settings gently to hardware & update UI state
                     for item in data["settings"]:
                         k = item["key"]
                         if k in self.saved_values:
@@ -181,13 +215,14 @@ class SoapyTweakWindow(Gtk.Window):
                                 time.sleep(0.03)
 
                     self.current_settings = data["settings"]
-                    self.reset_btn.set_sensitive(len(self.current_settings) > 0)
+                    has_controls = len(self.current_settings) > 0 or len(self.current_antennas) > 1
+                    self.reset_btn.set_sensitive(has_controls)
 
                     sn_text = f"  —  S/N: {GLib.markup_escape_text(serial)}" if serial else ""
                     hw = GLib.markup_escape_text(data["hardware"])
                     drv = GLib.markup_escape_text(data["driver"])
                     self.header.set_markup(f"<b>Device: {hw} ({drv}){sn_text}</b>")
-                    self.render_settings(self.current_settings)
+                    self.render_controls(self.current_antennas, self.current_antenna, self.current_settings)
 
                     if restored_count > 0:
                         self.set_status(f"Restored {restored_count} saved setting(s) from profile.", False)
@@ -202,15 +237,49 @@ class SoapyTweakWindow(Gtk.Window):
         self.settings_box.pack_start(lbl, False, False, 0)
         self.settings_box.show_all()
 
-    def render_settings(self, settings):
+    def render_controls(self, antennas, current_antenna, settings):
         self.suppress_events = True
         for child in self.settings_box.get_children():
             self.settings_box.remove(child)
 
-        if not settings:
+        has_multi_antennas = len(antennas) > 1
+
+        if not has_multi_antennas and not settings:
             self.clear_controls("This SDR exposes no custom settings.")
             self.suppress_events = False
             return
+
+        # Conditional RX Antenna selector (only shown if > 1 antenna is available)
+        if has_multi_antennas:
+            ant_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            event_box = Gtk.EventBox()
+            lbl = Gtk.Label()
+            lbl.set_markup("<b>RX Antenna</b>")
+            lbl.set_xalign(0)
+            event_box.add(lbl)
+            ant_desc = "Select the active RF input antenna port on the receiver."
+            event_box.set_tooltip_text(ant_desc)
+            event_box.connect("enter-notify-event", lambda w, e, d=ant_desc: self.set_status(d, False))
+            event_box.connect("leave-notify-event", lambda w, e: self.set_status("Hover over a setting to view its description.", True))
+            ant_row.pack_start(event_box, True, True, 0)
+
+            combo = Gtk.ComboBoxText()
+            active_idx = 0
+            for i, ant in enumerate(antennas):
+                combo.append(ant, ant)
+                if ant == current_antenna:
+                    active_idx = i
+            combo.set_active(active_idx)
+            combo.connect("changed", lambda w: self.apply_antenna(w.get_active_id()))
+            ant_row.pack_end(combo, False, False, 0)
+
+            self.settings_box.pack_start(ant_row, False, False, 0)
+
+            if settings:
+                sep = Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL)
+                sep.set_margin_top(4)
+                sep.set_margin_bottom(4)
+                self.settings_box.pack_start(sep, False, False, 0)
 
         for item in settings:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
