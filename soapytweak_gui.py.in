@@ -11,11 +11,12 @@ from gi.repository import Gtk, GLib
 
 VERSION = "@PROJECT_VERSION@"
 if VERSION.startswith("@"):
-    VERSION = "1.0.0"
+    VERSION = "1.1.0"
 
 SOCK_PATH = "/tmp/soapytweak.sock"
 CONFIG_DIR = os.path.expanduser("~/.config/soapytweak")
 ANTENNA_PROFILE_KEY = "__rx_antenna__"
+MANAGE_ANTENNA_KEY = "__manage_antenna__"
 
 def send_cmd(cmd):
     try:
@@ -70,7 +71,7 @@ class SoapyTweakWindow(Gtk.Window):
         self.settings_box.set_margin_end(22)
         scrolled.add(self.settings_box)
 
-        # Footer: Description + Reset Defaults button
+        # Footer: Description + Manage Antenna toggle + Reset Defaults button
         vbox.pack_start(Gtk.Separator(orientation=Gtk.Orientation.HORIZONTAL), False, False, 0)
         footer_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         footer_box.set_margin_top(8)
@@ -91,8 +92,18 @@ class SoapyTweakWindow(Gtk.Window):
         self.reset_btn.connect("clicked", self.on_reset_defaults)
         footer_box.pack_end(self.reset_btn, False, False, 0)
 
+        self.manage_ant_chk = Gtk.CheckButton(label="Manage Antenna")
+        self.manage_ant_chk.set_tooltip_text("Enable RX antenna selection (leave unchecked if your SDR app already manages antennas)")
+        self.manage_ant_chk.set_active(False)
+        self.manage_ant_chk.set_no_show_all(True)
+        self.manage_ant_chk.connect("toggled", self.on_manage_antenna_toggled)
+        footer_box.pack_end(self.manage_ant_chk, False, False, 0)
+
         self.show_all()
         GLib.timeout_add(1000, self.poll_device)
+
+    def is_antenna_managed(self):
+        return bool(self.saved_values.get(MANAGE_ANTENNA_KEY, False))
 
     def get_profile_path(self, driver, hardware, serial):
         os.makedirs(CONFIG_DIR, exist_ok=True)
@@ -118,8 +129,30 @@ class SoapyTweakWindow(Gtk.Window):
         except Exception:
             pass
 
+    def on_manage_antenna_toggled(self, widget):
+        if self.suppress_events:
+            return
+        managed = widget.get_active()
+        self.saved_values[MANAGE_ANTENNA_KEY] = managed
+        if not managed:
+            self.saved_values.pop(ANTENNA_PROFILE_KEY, None)
+        else:
+            raw = send_cmd("LIST")
+            if raw:
+                try:
+                    data = json.loads(raw)
+                    self.current_antenna = data.get("antenna", self.current_antenna)
+                except Exception:
+                    pass
+        self.save_profile()
+        self.render_controls(self.current_antennas, self.current_antenna, self.current_settings)
+        if managed:
+            self.set_status("RX Antenna management enabled.", False)
+        else:
+            self.set_status("RX Antenna management disabled (delegated to host app).", False)
+
     def apply_antenna(self, ant):
-        if self.suppress_events or not ant:
+        if self.suppress_events or not ant or not self.is_antenna_managed():
             return
         send_cmd(f"SET_ANTENNA {ant}")
         self.current_antenna = ant
@@ -137,6 +170,7 @@ class SoapyTweakWindow(Gtk.Window):
     def on_reset_defaults(self, _widget):
         if not self.current_settings and len(self.current_antennas) <= 1:
             return
+        was_managed = self.is_antenna_managed()
         self.saved_values = {}
         if self.current_profile_path and os.path.exists(self.current_profile_path):
             try:
@@ -144,11 +178,15 @@ class SoapyTweakWindow(Gtk.Window):
             except Exception:
                 pass
 
-        if len(self.current_antennas) > 1 and self.default_antenna:
+        if len(self.current_antennas) > 1 and was_managed and self.default_antenna:
             if self.current_antenna != self.default_antenna:
                 self.current_antenna = self.default_antenna
                 send_cmd(f"SET_ANTENNA {self.default_antenna}")
                 time.sleep(0.03)
+
+        self.suppress_events = True
+        self.manage_ant_chk.set_active(False)
+        self.suppress_events = False
 
         for item in self.current_settings:
             def_val = item.get("default", "")
@@ -168,6 +206,7 @@ class SoapyTweakWindow(Gtk.Window):
                 self.current_antennas = []
                 self.current_settings = []
                 self.reset_btn.set_sensitive(False)
+                self.manage_ant_chk.hide()
                 self.header.set_markup("<b>Waiting for an active SDR...</b>")
                 self.clear_controls("Start the stream in your SDR application.")
         else:
@@ -178,6 +217,7 @@ class SoapyTweakWindow(Gtk.Window):
                     self.current_antennas = []
                     self.current_settings = []
                     self.reset_btn.set_sensitive(False)
+                    self.manage_ant_chk.hide()
                     self.header.set_markup("<b>No active SDR</b>")
                     self.clear_controls("Start reception to load device settings.")
             else:
@@ -191,11 +231,21 @@ class SoapyTweakWindow(Gtk.Window):
 
                     restored_count = 0
 
-                    # Restore RX Antenna if applicable
+                    # Restore RX Antenna only if > 1 antenna AND management is explicitly enabled
                     self.current_antennas = antennas
                     self.current_antenna = data.get("antenna", "")
                     self.default_antenna = data.get("default_antenna", self.current_antenna)
-                    if len(antennas) > 1 and ANTENNA_PROFILE_KEY in self.saved_values:
+                    managed = self.is_antenna_managed()
+
+                    self.suppress_events = True
+                    if len(antennas) > 1:
+                        self.manage_ant_chk.set_active(managed)
+                        self.manage_ant_chk.show()
+                    else:
+                        self.manage_ant_chk.hide()
+                    self.suppress_events = False
+
+                    if len(antennas) > 1 and managed and ANTENNA_PROFILE_KEY in self.saved_values:
                         saved_ant = self.saved_values[ANTENNA_PROFILE_KEY]
                         if saved_ant in antennas and saved_ant != self.current_antenna:
                             send_cmd(f"SET_ANTENNA {saved_ant}")
@@ -242,15 +292,15 @@ class SoapyTweakWindow(Gtk.Window):
         for child in self.settings_box.get_children():
             self.settings_box.remove(child)
 
-        has_multi_antennas = len(antennas) > 1
+        show_antenna = len(antennas) > 1 and self.is_antenna_managed()
 
-        if not has_multi_antennas and not settings:
-            self.clear_controls("This SDR exposes no custom settings.")
+        if not show_antenna and not settings:
+            self.clear_controls("This SDR exposes no active custom settings.")
             self.suppress_events = False
             return
 
-        # Conditional RX Antenna selector (only shown if > 1 antenna is available)
-        if has_multi_antennas:
+        # Conditional RX Antenna selector (only shown if > 1 antenna AND Manage Antenna is checked)
+        if show_antenna:
             ant_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             event_box = Gtk.EventBox()
             lbl = Gtk.Label()
