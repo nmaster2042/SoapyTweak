@@ -1,10 +1,11 @@
 # SoapyTweak
 
-Universal SoapySDR proxy driver and native GTK 3 control panel to tweak hardware-specific settings (`ArgInfo` / `writeSetting`) in real time for any SDR application (Gqrx, SDR++, CubicSDR, GNU Radio, etc.).
+Universal SoapySDR proxy driver and native GTK 3 control panel to tweak hardware-specific settings (`ArgInfo` / `writeSetting`) and RX antenna ports in real time for any SDR application (Gqrx, SDR++, CubicSDR, GNU Radio, etc.).
 
 ## Features
 - **Universal SoapySDR module (`driver=tweak`)**: Automatically wraps any installed SoapySDR hardware driver without `LD_PRELOAD`.
 - **Native GTK 3 GUI (`soapytweak`)**: Adapts automatically to your desktop theme (KDE Breeze, GNOME Adwaita, etc.).
+- **Opt-in RX antenna selector**: Displays an RX antenna dropdown when the SDR supports multiple ports, disabled by default (**Manage Antenna** checkbox) to avoid conflicts with applications like Gqrx that already handle antenna switching.
 - **Automatic per-device profile persistence**: Saves and restores settings automatically in `~/.config/soapytweak/<driver>_<serial>.json`.
 - **One-click factory reset**: Restores all driver default settings via the **Reset Defaults** button.
 
@@ -54,7 +55,7 @@ sudo make uninstall
 ```
 
 ## Acknowledgments
-- Special thanks to **[Pothosware](https://github.com)** for creating and maintaining **[SoapySDR](https://github.com)**, whose modular proxy architecture (`SoapySDR::Device` / `SoapySDR::Registry`) and `ArgInfo` settings API make this tool possible across all SDR hardware and software.
+- Special thanks to **[Pothosware](https://github.com)** for creating and maintaining **[SoapySDR](https://github.com)**.
 
 ## License
 This project is licensed under the **MIT License** — see the [LICENSE](LICENSE) file for details.
