@@ -5,10 +5,11 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <cstring>
+#include <cstdio>
 #include <stdexcept>
 
 #ifndef SOAPYTWEAK_VERSION
-#define SOAPYTWEAK_VERSION "1.2.1"
+#define SOAPYTWEAK_VERSION "1.3.0"
 #endif
 
 static SoapySDR::Device *active_dev = nullptr;
@@ -17,6 +18,7 @@ static bool cache_valid = false;
 static std::string cached_driver;
 static std::string cached_hardware;
 static std::string cached_serial;
+static double cached_sample_rate = 0.0;
 static std::vector<std::string> cached_antennas;
 static std::string cached_antenna;
 static std::string default_antenna;
@@ -41,6 +43,12 @@ static void build_cache_locked() {
         cached_hardware = active_dev->getHardwareKey();
         SoapySDR::Kwargs hw_info = active_dev->getHardwareInfo();
         cached_serial = hw_info.count("serial") ? hw_info["serial"] : "";
+
+        try {
+            cached_sample_rate = active_dev->getSampleRate(SOAPY_SDR_RX, 0);
+        } catch (...) {
+            cached_sample_rate = 0.0;
+        }
 
         // RX Antennas (channel 0)
         cached_antennas.clear();
@@ -90,11 +98,15 @@ static std::string get_settings_json() {
         if (!cache_valid) return "{\"active\":false}\n";
     }
 
+    char sr_buf[64];
+    std::snprintf(sr_buf, sizeof(sr_buf), "%.0f", cached_sample_rate);
+
     std::string json = "{\"active\":true,\"version\":\"" + escape_json(SOAPYTWEAK_VERSION)
     + "\",\"driver\":\"" + escape_json(cached_driver)
     + "\",\"hardware\":\"" + escape_json(cached_hardware)
     + "\",\"serial\":\"" + escape_json(cached_serial)
-    + "\",\"antenna\":\"" + escape_json(cached_antenna)
+    + "\",\"sample_rate\":" + std::string(sr_buf)
+    + ",\"antenna\":\"" + escape_json(cached_antenna)
     + "\",\"default_antenna\":\"" + escape_json(default_antenna)
     + "\",\"antennas\":[";
 
@@ -345,6 +357,13 @@ SoapySDR::ArgInfoList SoapyTweakDevice::getFrequencyArgsInfo(const int dir, cons
 void SoapyTweakDevice::setSampleRate(const int dir, const size_t channel, const double rate) {
     std::lock_guard<std::recursive_mutex> lock(dev_mutex);
     _dev->setSampleRate(dir, channel, rate);
+    if (dir == SOAPY_SDR_RX && channel == 0 && active_dev == _dev) {
+        try {
+            cached_sample_rate = _dev->getSampleRate(SOAPY_SDR_RX, 0);
+        } catch (...) {
+            cached_sample_rate = rate;
+        }
+    }
 }
 double SoapyTweakDevice::getSampleRate(const int dir, const size_t channel) const { return _dev->getSampleRate(dir, channel); }
 std::vector<double> SoapyTweakDevice::listSampleRates(const int dir, const size_t channel) const { return _dev->listSampleRates(dir, channel); }
