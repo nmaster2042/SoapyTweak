@@ -8,7 +8,7 @@
 #include <stdexcept>
 
 #ifndef SOAPYTWEAK_VERSION
-#define SOAPYTWEAK_VERSION "1.0.0"
+#define SOAPYTWEAK_VERSION "1.2.1"
 #endif
 
 static SoapySDR::Device *active_dev = nullptr;
@@ -156,7 +156,7 @@ static void *gui_server(void *) {
             buf[std::strcspn(buf, "\r\n")] = 0;
             if (std::strcmp(buf, "LIST") == 0) {
                 std::string res = get_settings_json();
-                ssize_t w = write(client_fd, res.c_str(), res.size());
+                ssize_t w = send(client_fd, res.c_str(), res.size(), MSG_NOSIGNAL);
                 (void)w;
             } else if (std::strncmp(buf, "SET_ANTENNA ", 12) == 0) {
                 std::string ant(buf + 12);
@@ -166,7 +166,7 @@ static void *gui_server(void *) {
                         active_dev->setAntenna(SOAPY_SDR_RX, 0, ant);
                         usleep(20000);
                         cached_antenna = ant;
-                        ssize_t w = write(client_fd, "OK\n", 3);
+                        ssize_t w = send(client_fd, "OK\n", 3, MSG_NOSIGNAL);
                         (void)w;
                     } catch (...) {}
                 }
@@ -188,7 +188,7 @@ static void *gui_server(void *) {
                                     break;
                                 }
                             }
-                            ssize_t w = write(client_fd, "OK\n", 3);
+                            ssize_t w = send(client_fd, "OK\n", 3, MSG_NOSIGNAL);
                             (void)w;
                         } catch (...) {}
                     }

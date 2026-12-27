@@ -11,7 +11,7 @@ from gi.repository import Gtk, GLib
 
 VERSION = "@PROJECT_VERSION@"
 if VERSION.startswith("@"):
-    VERSION = "1.1.0"
+    VERSION = "1.2.1"
 
 SOCK_PATH = "/tmp/soapytweak.sock"
 CONFIG_DIR = os.path.expanduser("~/.config/soapytweak")
@@ -21,7 +21,7 @@ MANAGE_ANTENNA_KEY = "__manage_antenna__"
 def send_cmd(cmd):
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-            s.settimeout(0.5)
+            s.settimeout(3.0)
             s.connect(SOCK_PATH)
             s.sendall((cmd + "\n").encode())
             return s.recv(32768).decode().strip()
@@ -31,6 +31,8 @@ def send_cmd(cmd):
 class SoapyTweakWindow(Gtk.Window):
     def __init__(self):
         super().__init__(title=f"SoapyTweak v{VERSION}")
+        self.set_wmclass("soapytweak", "SoapyTweak")
+        self.set_icon_name("soapytweak")
         self.set_default_size(520, 580)
         self.set_border_width(0)
         self.current_signature = None
@@ -395,6 +397,7 @@ class SoapyTweakWindow(Gtk.Window):
             ctx.remove_class("dim-label")
 
 if __name__ == "__main__":
+    GLib.set_prgname("soapytweak")
     win = SoapyTweakWindow()
     win.connect("destroy", Gtk.main_quit)
     Gtk.main()
